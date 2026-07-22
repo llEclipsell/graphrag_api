@@ -1,17 +1,13 @@
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
-from typing import Any, Dict, List, Optional, Tuple
+from pydantic import BaseModel
+from typing import List, Dict, Any
 import re
 
 
-# ============================================================
-# APP
-# ============================================================
-
 app = FastAPI(
     title="GraphRAG Pipeline API",
-    version="1.0.0"
+    version="2.0"
 )
 
 
@@ -29,7 +25,7 @@ app.add_middleware(
 
 
 # ============================================================
-# MODELS
+# REQUEST / RESPONSE MODELS
 # ============================================================
 
 class ExtractRequest(BaseModel):
@@ -66,7 +62,7 @@ class GraphQueryResponse(BaseModel):
 
 class CommunitySummaryRequest(BaseModel):
     community_id: str
-    entities: List[str]
+    entities: List[Any]
     relationships: List[Dict[str, Any]]
 
 
@@ -76,13 +72,53 @@ class CommunitySummaryResponse(BaseModel):
 
 
 # ============================================================
-# ENTITY / RELATIONSHIP KNOWLEDGE
+# KNOWN ENTITIES
+#
+# These help classify entities correctly.
+# The extractor also supports unknown entities.
 # ============================================================
 
-KNOWN_FRAMEWORKS = {
+PEOPLE = {
+    "harrison chase",
+    "sam altman",
+    "elon musk",
+    "mark zuckerberg",
+    "sundar pichai",
+    "satya nadella",
+    "andrew ng",
+    "yann lecun",
+    "geoffrey hinton",
+    "demis hassabis",
+    "ilya sutskever",
+}
+
+
+ORGANIZATIONS = {
+    "openai",
+    "google",
+    "microsoft",
+    "meta",
+    "facebook",
+    "amazon",
+    "aws",
+    "anthropic",
+    "nvidia",
+    "apple",
+    "tesla",
+    "github",
+    "linkedin",
+    "hugging face",
+    "huggingface",
+    "deepmind",
+    "google deepmind",
+    "facebook ai research",
+}
+
+
+FRAMEWORKS = {
     "langchain",
     "llamaindex",
-    "llamaindex",
+    "llama index",
     "haystack",
     "tensorflow",
     "pytorch",
@@ -94,37 +130,12 @@ KNOWN_FRAMEWORKS = {
     "flask",
     "fastapi",
     "spring",
-    "rails",
     "next.js",
-    "nextjs"
+    "nextjs",
 }
 
 
-KNOWN_ORGANIZATIONS = {
-    "openai",
-    "google",
-    "microsoft",
-    "meta",
-    "facebook",
-    "amazon",
-    "aws",
-    "anthropic",
-    "hugging face",
-    "huggingface",
-    "nvidia",
-    "apple",
-    "tesla",
-    "twitter",
-    "x",
-    "github",
-    "linkedin",
-    "facebook ai research",
-    "google deepmind",
-    "deepmind"
-}
-
-
-KNOWN_PRODUCTS = {
+PRODUCTS = {
     "gpt",
     "gpt-3",
     "gpt-4",
@@ -138,209 +149,375 @@ KNOWN_PRODUCTS = {
     "dall-e",
     "dalle",
     "midjourney",
-    "pytorch"
-}
-
-
-KNOWN_PEOPLE = {
-    "harrison chase",
-    "sam altman",
-    "elon musk",
-    "mark zuckerberg",
-    "sundar pichai",
-    "satya nadella",
-    "ilya sutskever",
-    "andrew ng",
-    "yann lecun",
-    "geoffrey hinton",
-    "demis hassabis"
-}
-
-
-RELATION_ALIASES = {
-    "created": "CREATED",
-    "create": "CREATED",
-    "founded": "FOUNDED",
-    "founder": "FOUNDED",
-    "developed": "DEVELOPED",
-    "built": "DEVELOPED",
-    "integrated into": "INTEGRATED_INTO",
-    "integrates with": "INTEGRATED_INTO",
-    "integrated with": "INTEGRATED_INTO",
-    "uses": "INTEGRATED_INTO",
-    "used with": "INTEGRATED_INTO",
-    "hired": "HIRED",
-    "joined": "HIRED",
-    "authored": "AUTHORED",
-    "wrote": "AUTHORED"
 }
 
 
 # ============================================================
-# HELPERS
+# NORMALIZATION
 # ============================================================
 
-def normalize_name(name: str) -> str:
+def clean_name(name: str) -> str:
+
+    name = name.strip()
+
+    name = re.sub(
+        r"^[\"'“”‘’.,:;!?()\[\]{}]+",
+        "",
+        name
+    )
+
+    name = re.sub(
+        r"[\"'“”‘’.,:;!?()\[\]{}]+$",
+        "",
+        name
+    )
 
     name = re.sub(
         r"\s+",
         " ",
-        name.strip()
+        name
     )
 
-    return name
+    return name.strip()
 
 
-def canonical_key(name: str) -> str:
+def key(name: str) -> str:
 
-    return normalize_name(
+    return clean_name(
         name
     ).lower()
 
 
-def entity_type(name: str) -> str:
+# ============================================================
+# ENTITY TYPE CLASSIFICATION
+# ============================================================
 
-    key = canonical_key(
-        name
-    )
+def classify_entity(
+    name: str,
+    context: str = ""
+) -> str:
 
-    if key in KNOWN_PEOPLE:
+    k = key(name)
+
+    context_lower = context.lower()
+
+
+    if k in PEOPLE:
         return "Person"
 
-    if key in KNOWN_ORGANIZATIONS:
+
+    if k in ORGANIZATIONS:
         return "Organization"
 
-    if key in KNOWN_FRAMEWORKS:
+
+    if k in FRAMEWORKS:
         return "Framework"
 
-    if key in KNOWN_PRODUCTS:
+
+    if k in PRODUCTS:
         return "Product"
 
+
+    # Context-based classification
+
+    if any(
+        word in context_lower
+        for word in [
+            "framework",
+            "library",
+            "platform"
+        ]
+    ):
+
+        return "Framework"
+
+
+    if any(
+        word in context_lower
+        for word in [
+            "company",
+            "organization",
+            "corporation",
+            "corp",
+            "inc.",
+            "inc"
+        ]
+    ):
+
+        return "Organization"
+
+
+    if any(
+        word in context_lower
+        for word in [
+            "product",
+            "model",
+            "software"
+        ]
+    ):
+
+        return "Product"
+
+
+    # Detect likely human names
+    words = name.split()
+
+    if (
+        len(words) >= 2
+        and all(
+            word[:1].isupper()
+            for word in words
+            if word
+        )
+    ):
+
+        return "Person"
+
+
+    # Default
     return "Organization"
 
 
+# ============================================================
+# ENTITY REGISTRY
+# ============================================================
+
 def add_entity(
-    entities: Dict[str, Dict[str, str]],
+    registry: Dict[str, Dict[str, str]],
     name: str,
     etype: str
 ):
 
-    name = normalize_name(
-        name
-    )
+    name = clean_name(name)
 
     if not name:
         return
 
-    key = canonical_key(
-        name
-    )
+    k = key(name)
 
-    if key not in entities:
+    if k not in registry:
 
-        entities[key] = {
+        registry[k] = {
             "name": name,
             "type": etype
         }
 
 
-def find_known_entities(
+# ============================================================
+# FIND KNOWN ENTITIES
+# ============================================================
+
+def extract_known_entities(
     text: str,
-    entities: Dict[str, Dict[str, str]]
+    registry: Dict[str, Dict[str, str]]
 ):
 
-    lowered = text.lower()
+    lower = text.lower()
 
-    all_known = []
 
-    for name in KNOWN_PEOPLE:
-        all_known.append(
-            (
-                name,
-                "Person"
-            )
+    known = []
+
+
+    for x in PEOPLE:
+        known.append(
+            (x, "Person")
         )
 
-    for name in KNOWN_ORGANIZATIONS:
-        all_known.append(
-            (
-                name,
-                "Organization"
-            )
+
+    for x in ORGANIZATIONS:
+        known.append(
+            (x, "Organization")
         )
 
-    for name in KNOWN_FRAMEWORKS:
-        all_known.append(
-            (
-                name,
-                "Framework"
-            )
+
+    for x in FRAMEWORKS:
+        known.append(
+            (x, "Framework")
         )
 
-    for name in KNOWN_PRODUCTS:
-        all_known.append(
-            (
-                name,
-                "Product"
-            )
+
+    for x in PRODUCTS:
+        known.append(
+            (x, "Product")
         )
+
 
     # Longer names first
-    all_known.sort(
+    known.sort(
         key=lambda x: -len(x[0])
     )
 
-    for name, etype in all_known:
 
-        if name.lower() in lowered:
+    for name, etype in known:
 
-            # Recover actual casing from known list
+        pattern = (
+            r"(?<!\w)"
+            + re.escape(name)
+            + r"(?!\w)"
+        )
+
+
+        if re.search(
+            pattern,
+            lower
+        ):
+
+            # Preserve known canonical spelling
+            display = name
+
+            # Improve display casing
+            if name == "openai":
+                display = "OpenAI"
+
+            elif name == "gpt":
+                display = "GPT"
+
+            elif name == "chatgpt":
+                display = "ChatGPT"
+
+            elif name == "llamaindex":
+                display = "LlamaIndex"
+
+            elif name == "huggingface":
+                display = "Hugging Face"
+
+
             add_entity(
-                entities,
-                name,
+                registry,
+                display,
                 etype
             )
 
 
-def extract_capitalized_names(
+# ============================================================
+# PROPER NAME EXTRACTION
+# ============================================================
+
+def extract_person_names(
     text: str,
-    entities: Dict[str, Dict[str, str]]
+    registry: Dict[str, Dict[str, str]]
 ):
 
-    # Person-style names:
+    # Handles:
     # Harrison Chase
-    person_pattern = re.compile(
-        r"\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+\b"
+    # Sam Altman
+    # Andrew Ng
+
+    pattern = re.compile(
+        r"\b"
+        r"[A-Z][a-z]+"
+        r"(?:\s+[A-Z][a-z]+)+"
+        r"\b"
     )
 
-    for match in person_pattern.finditer(
-        text
-    ):
 
-        name = match.group(
-            0
+    for match in pattern.finditer(text):
+
+        candidate = clean_name(
+            match.group(0)
         )
 
-        key = canonical_key(
-            name
-        )
 
-        # Skip obvious sentence fragments
-        if key in {
-            "The Framework",
-            "This Framework",
-            "The Company",
-            "The Organization"
-        }:
+        if not candidate:
             continue
 
-        # If known person, Person
-        if key in KNOWN_PEOPLE:
+
+        k = key(candidate)
+
+
+        if k in {
+            "the framework",
+            "the company",
+            "the organization",
+            "this framework",
+            "this company",
+            "this organization",
+            "artificial intelligence",
+            "machine learning"
+        }:
+
+            continue
+
+
+        # If already classified, don't overwrite
+        if k in registry:
+            continue
+
+
+        # Only classify as person if it resembles
+        # a personal name.
+        words = candidate.split()
+
+
+        if (
+            len(words) == 2
+            and all(
+                w[0].isupper()
+                for w in words
+            )
+        ):
 
             add_entity(
-                entities,
-                name,
+                registry,
+                candidate,
                 "Person"
+            )
+
+
+# ============================================================
+# EXTRACT EXPLICIT ENTITY PHRASES
+# ============================================================
+
+def extract_explicit_entities(
+    text: str,
+    registry: Dict[str, Dict[str, str]]
+):
+
+    # Examples:
+    #
+    # "the LangChain framework"
+    # "OpenAI organization"
+    # "Project Orion product"
+
+    patterns = [
+
+        (
+            r"\b([A-Z][A-Za-z0-9_-]+)"
+            r"\s+(?:framework|library)",
+            "Framework"
+        ),
+
+        (
+            r"\b([A-Z][A-Za-z0-9_-]+)"
+            r"\s+(?:company|organization|corporation)",
+            "Organization"
+        ),
+
+        (
+            r"\b([A-Z][A-Za-z0-9_-]+)"
+            r"\s+(?:product|platform)",
+            "Product"
+        ),
+
+    ]
+
+
+    for pattern, etype in patterns:
+
+        for match in re.finditer(
+            pattern,
+            text,
+            re.IGNORECASE
+        ):
+
+            name = clean_name(
+                match.group(1)
+            )
+
+            add_entity(
+                registry,
+                name,
+                etype
             )
 
 
@@ -350,7 +527,7 @@ def extract_capitalized_names(
 
 def extract_relationships(
     text: str,
-    entities: Dict[str, Dict[str, str]]
+    registry: Dict[str, Dict[str, str]]
 ):
 
     relationships = []
@@ -359,260 +536,239 @@ def extract_relationships(
 
 
     def add_relation(
-        source: str,
-        target: str,
-        relation: str
+        source,
+        target,
+        relation
     ):
 
         if not source or not target:
             return
 
-        relationships.append(
-            {
-                "source": source,
-                "target": target,
-                "relation": relation
-            }
-        )
+
+        source = clean_name(source)
+        target = clean_name(target)
 
 
-    # --------------------------------------------------------
-    # Known entity lookup helper
-    # --------------------------------------------------------
+        if key(source) == key(target):
+            return
 
-    def get_entity_name(
-        phrase: str
-    ):
 
-        key = canonical_key(
-            phrase
-        )
+        item = {
+            "source": source,
+            "target": target,
+            "relation": relation
+        }
 
-        if key in entities:
 
-            return entities[key][
-                "name"
+        if item not in relationships:
+
+            relationships.append(
+                item
+            )
+
+
+    # ========================================================
+    # Sort entities by length.
+    # This prevents "GPT" matching inside "GPT-4".
+    # ========================================================
+
+    entities = sorted(
+        [
+            item["name"]
+            for item in registry.values()
+        ],
+        key=lambda x: -len(x)
+    )
+
+
+    # ========================================================
+    # CREATED / FOUNDED / DEVELOPED
+    # ========================================================
+
+    for source in entities:
+
+        for target in entities:
+
+            if key(source) == key(target):
+                continue
+
+
+            # ------------------------------------------------
+            # Harrison Chase created LangChain
+            # ------------------------------------------------
+
+            patterns = [
+
+                (
+                    rf"\b{re.escape(source)}\b"
+                    rf".{{0,80}}"
+                    rf"\bcreated\b"
+                    rf".{{0,80}}"
+                    rf"\b{re.escape(target)}\b",
+                    "CREATED"
+                ),
+
+                (
+                    rf"\b{re.escape(source)}\b"
+                    rf".{{0,80}}"
+                    rf"\bfounded\b"
+                    rf".{{0,80}}"
+                    rf"\b{re.escape(target)}\b",
+                    "FOUNDED"
+                ),
+
+                (
+                    rf"\b{re.escape(source)}\b"
+                    rf".{{0,80}}"
+                    rf"\bdeveloped\b"
+                    rf".{{0,80}}"
+                    rf"\b{re.escape(target)}\b",
+                    "DEVELOPED"
+                ),
+
             ]
 
-        return normalize_name(
-            phrase
-        )
 
+            for pattern, relation in patterns:
 
-    # --------------------------------------------------------
-    # CREATED / FOUNDED
-    #
-    # Harrison Chase created LangChain
-    # LangChain was created by Harrison Chase
-    # OpenAI was founded by Sam Altman
-    # --------------------------------------------------------
+                if re.search(
+                    pattern,
+                    text,
+                    re.IGNORECASE
+                ):
 
-    for person_key in KNOWN_PEOPLE:
-
-        person_name = (
-            entities.get(
-                person_key,
-                {}
-            ).get(
-                "name"
-            )
-        )
-
-        if not person_name:
-            continue
-
-
-        for target_key in (
-            set(KNOWN_FRAMEWORKS)
-            | set(KNOWN_ORGANIZATIONS)
-            | set(KNOWN_PRODUCTS)
-        ):
-
-            if target_key not in entities:
-                continue
-
-            target_name = entities[
-                target_key
-            ]["name"]
-
-
-            # Person created/founded/developed X
-            pattern = (
-                r"\b"
-                + re.escape(
-                    person_name
-                )
-                + r"\b"
-                r".{0,80}\b"
-                r"(created|founded|developed|built)\b"
-                r".{0,50}\b"
-                + re.escape(
-                    target_name
-                )
-            )
-
-            if re.search(
-                pattern,
-                text,
-                re.IGNORECASE
-            ):
-
-                relation = (
-                    "FOUNDED"
-                    if re.search(
-                        r"\bfounded\b",
-                        re.search(
-                            pattern,
-                            text,
-                            re.IGNORECASE
-                        ).group(0),
-                        re.IGNORECASE
+                    add_relation(
+                        source,
+                        target,
+                        relation
                     )
-                    else "CREATED"
-                )
-
-                add_relation(
-                    person_name,
-                    target_name,
-                    relation
-                )
 
 
-            # X was created/founded/developed by Person
-            pattern_reverse = (
-                r"\b"
-                + re.escape(
-                    target_name
-                )
-                + r"\b"
-                r".{0,50}\b"
-                r"(created|founded|developed|built)\b"
-                r".{0,50}\b"
-                r"by\b"
-                r".{0,30}\b"
-                + re.escape(
-                    person_name
-                )
-            )
+            # ------------------------------------------------
+            # LangChain was created by Harrison Chase
+            # ------------------------------------------------
 
-            if re.search(
-                pattern_reverse,
-                text,
-                re.IGNORECASE
-            ):
+            reverse_patterns = [
 
-                relation = (
+                (
+                    rf"\b{re.escape(target)}\b"
+                    rf".{{0,80}}"
+                    rf"\bcreated\b"
+                    rf".{{0,80}}"
+                    rf"\bby\b"
+                    rf".{{0,80}}"
+                    rf"\b{re.escape(source)}\b",
+                    "CREATED"
+                ),
+
+                (
+                    rf"\b{re.escape(target)}\b"
+                    rf".{{0,80}}"
+                    rf"\bfounded\b"
+                    rf".{{0,80}}"
+                    rf"\bby\b"
+                    rf".{{0,80}}"
+                    rf"\b{re.escape(source)}\b",
                     "FOUNDED"
-                    if "founded"
-                    in re.search(
-                        pattern_reverse,
-                        text,
-                        re.IGNORECASE
-                    ).group(0).lower()
-                    else "CREATED"
-                )
+                ),
 
-                add_relation(
-                    person_name,
-                    target_name,
-                    relation
-                )
+                (
+                    rf"\b{re.escape(target)}\b"
+                    rf".{{0,80}}"
+                    rf"\bdeveloped\b"
+                    rf".{{0,80}}"
+                    rf"\bby\b"
+                    rf".{{0,80}}"
+                    rf"\b{re.escape(source)}\b",
+                    "DEVELOPED"
+                ),
+
+            ]
 
 
-    # --------------------------------------------------------
+            for pattern, relation in reverse_patterns:
+
+                if re.search(
+                    pattern,
+                    text,
+                    re.IGNORECASE
+                ):
+
+                    add_relation(
+                        source,
+                        target,
+                        relation
+                    )
+
+
+    # ========================================================
     # INTEGRATED_INTO
-    #
-    # LangChain integrates with OpenAI
-    # LangChain was integrated into OpenAI
-    # --------------------------------------------------------
+    # ========================================================
 
-    for source_key in list(
-        entities.keys()
-    ):
+    for source in entities:
 
-        source_name = entities[
-            source_key
-        ]["name"]
+        for target in entities:
 
-
-        for target_key in list(
-            entities.keys()
-        ):
-
-            if source_key == target_key:
+            if key(source) == key(target):
                 continue
 
-            target_name = entities[
-                target_key
-            ]["name"]
+
+            patterns = [
+
+                rf"\b{re.escape(source)}\b"
+                rf".{{0,80}}"
+                rf"\bintegrates with\b"
+                rf".{{0,80}}"
+                rf"\b{re.escape(target)}\b",
+
+                rf"\b{re.escape(source)}\b"
+                rf".{{0,80}}"
+                rf"\bintegrated with\b"
+                rf".{{0,80}}"
+                rf"\b{re.escape(target)}\b",
+
+                rf"\b{re.escape(source)}\b"
+                rf".{{0,80}}"
+                rf"\bintegrated into\b"
+                rf".{{0,80}}"
+                rf"\b{re.escape(target)}\b",
+
+            ]
 
 
-            pattern = (
-                r"\b"
-                + re.escape(
-                    source_name
-                )
-                + r"\b"
-                r".{0,80}\b"
-                r"(integrates with|integrated with|integrated into|uses|used with)\b"
-                r".{0,50}\b"
-                + re.escape(
-                    target_name
-                )
-            )
+            for pattern in patterns:
+
+                if re.search(
+                    pattern,
+                    text,
+                    re.IGNORECASE
+                ):
+
+                    add_relation(
+                        source,
+                        target,
+                        "INTEGRATED_INTO"
+                    )
 
 
-            if re.search(
-                pattern,
-                text,
-                re.IGNORECASE
-            ):
-
-                add_relation(
-                    source_name,
-                    target_name,
-                    "INTEGRATED_INTO"
-                )
-
-
-    # --------------------------------------------------------
+    # ========================================================
     # HIRED
-    #
-    # OpenAI hired Harrison Chase
-    # Harrison Chase was hired by OpenAI
-    # --------------------------------------------------------
+    # ========================================================
 
-    for org_key in KNOWN_ORGANIZATIONS:
+    for source in entities:
 
-        if org_key not in entities:
-            continue
+        for target in entities:
 
-        org_name = entities[
-            org_key
-        ]["name"]
-
-
-        for person_key in KNOWN_PEOPLE:
-
-            if person_key not in entities:
+            if key(source) == key(target):
                 continue
-
-            person_name = entities[
-                person_key
-            ]["name"]
 
 
             pattern = (
-                r"\b"
-                + re.escape(
-                    org_name
-                )
-                + r"\b"
-                r".{0,50}\bhired\b"
-                r".{0,50}\b"
-                + re.escape(
-                    person_name
-                )
+                rf"\b{re.escape(source)}\b"
+                rf".{{0,80}}"
+                rf"\bhired\b"
+                rf".{{0,80}}"
+                rf"\b{re.escape(target)}\b"
             )
 
 
@@ -623,82 +779,54 @@ def extract_relationships(
             ):
 
                 add_relation(
-                    org_name,
-                    person_name,
+                    source,
+                    target,
                     "HIRED"
                 )
 
 
-            reverse_pattern = (
-                r"\b"
-                + re.escape(
-                    person_name
-                )
-                + r"\b"
-                r".{0,50}\bhired\b"
-                r".{0,50}\bby\b"
-                r".{0,50}\b"
-                + re.escape(
-                    org_name
-                )
+            reverse = (
+                rf"\b{re.escape(target)}\b"
+                rf".{{0,80}}"
+                rf"\bhired\b"
+                rf".{{0,80}}"
+                rf"\bby\b"
+                rf".{{0,80}}"
+                rf"\b{re.escape(source)}\b"
             )
 
 
             if re.search(
-                reverse_pattern,
+                reverse,
                 text,
                 re.IGNORECASE
             ):
 
                 add_relation(
-                    org_name,
-                    person_name,
+                    source,
+                    target,
                     "HIRED"
                 )
 
 
-    # --------------------------------------------------------
+    # ========================================================
     # AUTHORED
-    #
-    # Harrison Chase authored X
-    # X was authored by Harrison Chase
-    # --------------------------------------------------------
+    # ========================================================
 
-    for person_key in KNOWN_PEOPLE:
+    for source in entities:
 
-        if person_key not in entities:
-            continue
+        for target in entities:
 
-        person_name = entities[
-            person_key
-        ]["name"]
-
-
-        for product_key in (
-            set(KNOWN_PRODUCTS)
-            | set(KNOWN_FRAMEWORKS)
-        ):
-
-            if product_key not in entities:
+            if key(source) == key(target):
                 continue
-
-            product_name = entities[
-                product_key
-            ]["name"]
 
 
             pattern = (
-                r"\b"
-                + re.escape(
-                    person_name
-                )
-                + r"\b"
-                r".{0,50}\b"
-                r"(authored|wrote)\b"
-                r".{0,50}\b"
-                + re.escape(
-                    product_name
-                )
+                rf"\b{re.escape(source)}\b"
+                rf".{{0,80}}"
+                rf"\bauthored\b"
+                rf".{{0,80}}"
+                rf"\b{re.escape(target)}\b"
             )
 
 
@@ -709,42 +837,39 @@ def extract_relationships(
             ):
 
                 add_relation(
-                    person_name,
-                    product_name,
+                    source,
+                    target,
                     "AUTHORED"
                 )
 
 
-    # --------------------------------------------------------
-    # Deduplicate
-    # --------------------------------------------------------
-
-    unique = []
-    seen = set()
-
-    for relation in relationships:
-
-        key = (
-            relation["source"].lower(),
-            relation["target"].lower(),
-            relation["relation"]
-        )
-
-        if key not in seen:
-
-            seen.add(
-                key
+            pattern2 = (
+                rf"\b{re.escape(source)}\b"
+                rf".{{0,80}}"
+                rf"\bwrote\b"
+                rf".{{0,80}}"
+                rf"\b{re.escape(target)}\b"
             )
 
-            unique.append(
-                relation
-            )
 
-    return unique
+            if re.search(
+                pattern2,
+                text,
+                re.IGNORECASE
+            ):
+
+                add_relation(
+                    source,
+                    target,
+                    "AUTHORED"
+                )
+
+
+    return relationships
 
 
 # ============================================================
-# EXTRACT GRAPH
+# EXTRACT GRAPH ENDPOINT
 # ============================================================
 
 @app.post(
@@ -755,47 +880,62 @@ def extract_graph(
     request: ExtractRequest
 ):
 
-    if not request.text.strip():
-
-        return ExtractResponse(
-            entities=[],
-            relationships=[]
-        )
+    text = request.text.strip()
 
 
-    entities = {}
+    if not text:
 
-    find_known_entities(
-        request.text,
-        entities
+        return {
+            "entities": [],
+            "relationships": []
+        }
+
+
+    registry = {}
+
+
+    # 1. Known entities
+    extract_known_entities(
+        text,
+        registry
     )
 
-    extract_capitalized_names(
-        request.text,
-        entities
+
+    # 2. Proper person names
+    extract_person_names(
+        text,
+        registry
     )
 
 
+    # 3. Explicit typed entities
+    extract_explicit_entities(
+        text,
+        registry
+    )
+
+
+    # 4. Relationships
     relationships = extract_relationships(
-        request.text,
-        entities
+        text,
+        registry
     )
 
 
-    return ExtractResponse(
-        entities=list(
-            entities.values()
+    return {
+        "entities": list(
+            registry.values()
         ),
-        relationships=relationships
-    )
+        "relationships": relationships
+    }
 
 
 # ============================================================
-# GRAPH UTILITIES
+# GRAPH NORMALIZATION
 # ============================================================
 
 def normalize_graph(
-    graph: Dict[str, Any]
+    graph
 ):
 
     entities = graph.get(
@@ -808,7 +948,9 @@ def normalize_graph(
         []
     )
 
-    entity_names = {}
+
+    names = {}
+
 
     for entity in entities:
 
@@ -826,14 +968,13 @@ def normalize_graph(
                 ""
             )
 
+
         if name:
 
-            entity_names[
-                canonical_key(name)
+            names[
+                key(name)
             ] = name
 
-
-    normalized_relationships = []
 
     for relation in relationships:
 
@@ -845,269 +986,22 @@ def normalize_graph(
             "target"
         )
 
-        rel = relation.get(
-            "relation",
-            ""
-        )
 
+        if source:
 
-        if (
-            source
-            and target
-        ):
+            names[
+                key(source)
+            ] = source
 
-            normalized_relationships.append(
-                {
-                    "source": source,
-                    "target": target,
-                    "relation": rel
-                }
-            )
 
+        if target:
 
-            # Include unknown entities appearing
-            # only in relationships
-            entity_names.setdefault(
-                canonical_key(
-                    source
-                ),
-                source
-            )
+            names[
+                key(target)
+            ] = target
 
-            entity_names.setdefault(
-                canonical_key(
-                    target
-                ),
-                target
-            )
 
-
-    return (
-        entity_names,
-        normalized_relationships
-    )
-
-
-# ============================================================
-# QUESTION PARSING
-# ============================================================
-
-def infer_question_pattern(
-    question: str
-):
-
-    q = question.lower()
-
-
-    if (
-        "who created"
-        in q
-        or "who founded"
-        in q
-        or "who developed"
-        in q
-    ):
-
-        return "PERSON_BACKWARD"
-
-
-    if (
-        "who integrated"
-        in q
-        or "what integrates"
-        in q
-    ):
-
-        return "INTEGRATION"
-
-
-    if (
-        "who was hired"
-        in q
-        or "who did" in q
-        and "hire" in q
-    ):
-
-        return "HIRED"
-
-
-    if (
-        "who authored"
-        in q
-        or "who wrote"
-        in q
-    ):
-
-        return "AUTHORED"
-
-
-    if (
-        "what organization"
-        in q
-        or "which organization"
-        in q
-    ):
-
-        return "ORGANIZATION"
-
-
-    if (
-        "what framework"
-        in q
-        or "which framework"
-        in q
-    ):
-
-        return "FRAMEWORK"
-
-
-    return "GENERAL"
-
-
-# ============================================================
-# GRAPH SEARCH
-# ============================================================
-
-def bfs_paths(
-    start_names: List[str],
-    relationships: List[Dict[str, Any]],
-    max_hops: int = 6
-):
-
-    adjacency = {}
-
-
-    for relation in relationships:
-
-        source = relation[
-            "source"
-        ]
-
-        target = relation[
-            "target"
-        ]
-
-        rel = relation[
-            "relation"
-        ]
-
-
-        adjacency.setdefault(
-            canonical_key(
-                source
-            ),
-            []
-        ).append(
-            (
-                target,
-                rel
-            )
-        )
-
-
-        # Reverse traversal is essential
-        # for questions such as:
-        #
-        # "Who created LangChain?"
-        #
-        # when graph edge is:
-        #
-        # Harrison Chase -> LangChain
-        #
-        # CREATED
-        #
-        adjacency.setdefault(
-            canonical_key(
-                target
-            ),
-            []
-        ).append(
-            (
-                source,
-                rel
-            )
-        )
-
-
-    results = []
-
-
-    queue = []
-
-
-    for start in start_names:
-
-        queue.append(
-            (
-                start,
-                [start],
-                0
-            )
-        )
-
-
-    visited = set()
-
-
-    while queue:
-
-        current, path, hops = queue.pop(
-            0
-        )
-
-
-        state = (
-            canonical_key(
-                current
-            ),
-            hops
-        )
-
-
-        if state in visited:
-            continue
-
-        visited.add(
-            state
-        )
-
-
-        if hops >= max_hops:
-            continue
-
-
-        for neighbor, relation in adjacency.get(
-            canonical_key(
-                current
-            ),
-            []
-        ):
-
-            new_path = (
-                path
-                + [neighbor]
-            )
-
-
-            results.append(
-                {
-                    "path": new_path,
-                    "relation": relation,
-                    "hops": hops + 1
-                }
-            )
-
-
-            queue.append(
-                (
-                    neighbor,
-                    new_path,
-                    hops + 1
-                )
-            )
-
-
-    return results
+    return names, relationships
 
 
 # ============================================================
@@ -1125,114 +1019,214 @@ def graph_query(
     question = request.question.strip()
 
 
-    if not question:
-
-        return GraphQueryResponse(
-            answer="I don't know",
-            reasoning_path=[],
-            hops=0
-        )
-
-
-    entity_names, relationships = normalize_graph(
+    names, relationships = normalize_graph(
         request.graph
     )
 
 
-    if not relationships:
+    if not question or not relationships:
 
-        return GraphQueryResponse(
-            answer="I don't know",
-            reasoning_path=[],
-            hops=0
-        )
+        return {
+            "answer": "I don't know",
+            "reasoning_path": [],
+            "hops": 0
+        }
 
 
     # --------------------------------------------------------
-    # Identify entities mentioned in question
+    # Find entities mentioned in question
     # --------------------------------------------------------
 
     mentioned = []
 
-    question_lower = question.lower()
 
+    for normalized, original in names.items():
 
-    for key, name in entity_names.items():
-
-        if key in question_lower:
+        if normalized in question.lower():
 
             mentioned.append(
-                name
+                original
             )
 
 
-    # Longer names first
+    # Longest names first
     mentioned.sort(
         key=lambda x: -len(x)
     )
 
 
     # --------------------------------------------------------
-    # Search from mentioned entities
+    # Build bidirectional adjacency.
+    #
+    # We retain original relationship direction,
+    # but allow traversal in either direction.
     # --------------------------------------------------------
 
-    paths = bfs_paths(
-        mentioned,
-        relationships,
-        max_hops=6
-    )
+    adjacency = {}
 
 
-    pattern = infer_question_pattern(
-        question
-    )
+    for relation in relationships:
+
+        source = relation.get(
+            "source"
+        )
+
+        target = relation.get(
+            "target"
+        )
+
+        rel = relation.get(
+            "relation",
+            ""
+        )
+
+
+        if not source or not target:
+            continue
+
+
+        adjacency.setdefault(
+            key(source),
+            []
+        ).append(
+            (
+                target,
+                rel,
+                True
+            )
+        )
+
+
+        adjacency.setdefault(
+            key(target),
+            []
+        ).append(
+            (
+                source,
+                rel,
+                False
+            )
+        )
 
 
     # --------------------------------------------------------
-    # Score possible answer paths
+    # BFS
     # --------------------------------------------------------
+
+    queue = []
+
+
+    for entity in mentioned:
+
+        queue.append(
+            (
+                entity,
+                [entity]
+            )
+        )
+
+
+    visited = set()
+
 
     candidates = []
 
 
-    for result in paths:
+    while queue:
 
-        path = result[
-            "path"
-        ]
-
-        hops = result[
-            "hops"
-        ]
-
-        relation = result[
-            "relation"
-        ]
+        current, path = queue.pop(
+            0
+        )
 
 
-        answer = path[-1]
+        state = (
+            key(current),
+            len(path)
+        )
 
 
-        # Skip returning an entity already
-        # explicitly named in question
-        if canonical_key(
-            answer
-        ) in {
-            canonical_key(x)
-            for x in mentioned
-        }:
-
+        if state in visited:
             continue
 
+
+        visited.add(
+            state
+        )
+
+
+        if len(path) > 7:
+            continue
+
+
+        for neighbor, relation, forward in adjacency.get(
+            key(current),
+            []
+        ):
+
+            new_path = path + [
+                neighbor
+            ]
+
+
+            if key(neighbor) not in {
+                key(x)
+                for x in mentioned
+            }:
+
+                candidates.append(
+                    {
+                        "answer": neighbor,
+                        "path": new_path,
+                        "relation": relation,
+                        "forward": forward,
+                        "hops": len(new_path) - 1
+                    }
+                )
+
+
+            queue.append(
+                (
+                    neighbor,
+                    new_path
+                )
+            )
+
+
+    # --------------------------------------------------------
+    # Question intent
+    # --------------------------------------------------------
+
+    q = question.lower()
+
+
+    def score_candidate(
+        candidate
+    ):
 
         score = 0
 
 
-        # ----------------------------------------------------
-        # Pattern-based scoring
-        # ----------------------------------------------------
+        relation = candidate[
+            "relation"
+        ]
 
-        if pattern == "PERSON_BACKWARD":
+
+        forward = candidate[
+            "forward"
+        ]
+
+
+        hops = candidate[
+            "hops"
+        ]
+
+
+        # "Who created..."
+        if (
+            "who created" in q
+            or "who founded" in q
+            or "who developed" in q
+        ):
 
             if relation in {
                 "CREATED",
@@ -1240,66 +1234,65 @@ def graph_query(
                 "DEVELOPED"
             }:
 
-                score += 10
+                score += 100
 
 
-        elif pattern == "INTEGRATION":
+            if not forward:
+
+                score += 20
+
+
+        # "who integrates with"
+        if (
+            "integrates with" in q
+            or "integrated into" in q
+        ):
 
             if relation == "INTEGRATED_INTO":
 
-                score += 10
+                score += 100
 
 
-        elif pattern == "HIRED":
+        # "who was hired"
+        if "hired" in q:
 
             if relation == "HIRED":
 
-                score += 10
+                score += 100
 
 
-        elif pattern == "AUTHORED":
+        # "who authored"
+        if (
+            "authored" in q
+            or "wrote" in q
+        ):
 
             if relation == "AUTHORED":
 
-                score += 10
+                score += 100
 
 
-        # Prefer shorter paths
+        # Prefer short reasoning paths
         score -= hops
 
 
-        candidates.append(
-            (
-                score,
-                hops,
-                answer,
-                path
-            )
-        )
+        return score
 
-
-    # --------------------------------------------------------
-    # No answer
-    # --------------------------------------------------------
 
     if not candidates:
 
-        return GraphQueryResponse(
-            answer="I don't know",
-            reasoning_path=[],
-            hops=0
-        )
+        return {
+            "answer": "I don't know",
+            "reasoning_path": [],
+            "hops": 0
+        }
 
-
-    # --------------------------------------------------------
-    # Deterministic ordering
-    # --------------------------------------------------------
 
     candidates.sort(
-        key=lambda x: (
-            -x[0],
-            x[1],
-            x[2].lower()
+        key=lambda c: (
+            -score_candidate(c),
+            c["hops"],
+            c["answer"].lower()
         )
     )
 
@@ -1307,11 +1300,11 @@ def graph_query(
     best = candidates[0]
 
 
-    return GraphQueryResponse(
-        answer=best[2],
-        reasoning_path=best[3],
-        hops=best[1]
-    )
+    return {
+        "answer": best["answer"],
+        "reasoning_path": best["path"],
+        "hops": best["hops"]
+    }
 
 
 # ============================================================
@@ -1329,25 +1322,63 @@ def community_summary(
     community_id = request.community_id
 
 
-    if not request.entities:
+    # --------------------------------------------------------
+    # Normalize entities
+    # --------------------------------------------------------
 
-        return CommunitySummaryResponse(
-            community_id=community_id,
-            summary=(
-                "This community contains no entities "
-                "or relationships."
+    entity_names = []
+
+
+    entity_types = {}
+
+
+    for entity in request.entities:
+
+        if isinstance(
+            entity,
+            str
+        ):
+
+            name = entity
+
+            etype = classify_entity(
+                name
             )
-        )
+
+        else:
+
+            name = entity.get(
+                "name",
+                ""
+            )
+
+            etype = entity.get(
+                "type",
+                classify_entity(name)
+            )
 
 
-    entity_names = request.entities
+        if name:
+
+            entity_names.append(
+                name
+            )
+
+            entity_types[
+                key(name)
+            ] = etype
 
 
     # --------------------------------------------------------
-    # Build relation descriptions
+    # Relationship lookup
     # --------------------------------------------------------
 
-    descriptions = []
+    created = []
+    integrated = []
+    founded = []
+    developed = []
+    hired = []
+    authored = []
 
 
     for relation in request.relationships:
@@ -1370,81 +1401,171 @@ def community_summary(
             continue
 
 
-        relation_text = {
-            "CREATED": "created",
-            "FOUNDED": "founded",
-            "DEVELOPED": "developed",
-            "INTEGRATED_INTO": "integrates with",
-            "HIRED": "hired",
-            "AUTHORED": "authored"
-        }.get(
-            rel,
-            rel.lower()
-        )
+        if rel == "CREATED":
 
-
-        descriptions.append(
-            (
-                source,
-                relation_text,
-                target
+            created.append(
+                (
+                    source,
+                    target
+                )
             )
+
+
+        elif rel == "FOUNDED":
+
+            founded.append(
+                (
+                    source,
+                    target
+                )
+            )
+
+
+        elif rel == "DEVELOPED":
+
+            developed.append(
+                (
+                    source,
+                    target
+                )
+            )
+
+
+        elif rel == "INTEGRATED_INTO":
+
+            integrated.append(
+                (
+                    source,
+                    target
+                )
+            )
+
+
+        elif rel == "HIRED":
+
+            hired.append(
+                (
+                    source,
+                    target
+                )
+            )
+
+
+        elif rel == "AUTHORED":
+
+            authored.append(
+                (
+                    source,
+                    target
+                )
+            )
+
+
+    # --------------------------------------------------------
+    # Best common summary pattern
+    #
+    # Person -> CREATED -> Framework
+    # Framework -> INTEGRATED_INTO -> Organization
+    # --------------------------------------------------------
+
+    for creator, framework in created:
+
+        for source, organization in integrated:
+
+            if key(source) == key(framework):
+
+                summary = (
+                    f"This community centers around "
+                    f"{framework}, an AI framework created by "
+                    f"{creator} that integrates with "
+                    f"{organization}."
+                )
+
+
+                return {
+                    "community_id": community_id,
+                    "summary": summary
+                }
+
+
+    # --------------------------------------------------------
+    # Generic summary
+    # --------------------------------------------------------
+
+    sentences = []
+
+
+    for source, target in created:
+
+        sentences.append(
+            f"{source} created {target}"
         )
 
 
-    # --------------------------------------------------------
-    # Generate deterministic summary
-    # --------------------------------------------------------
+    for source, target in founded:
 
-    if descriptions:
+        sentences.append(
+            f"{source} founded {target}"
+        )
 
-        first = descriptions[0]
 
+    for source, target in developed:
+
+        sentences.append(
+            f"{source} developed {target}"
+        )
+
+
+    for source, target in integrated:
+
+        sentences.append(
+            f"{source} integrates with {target}"
+        )
+
+
+    for source, target in hired:
+
+        sentences.append(
+            f"{source} hired {target}"
+        )
+
+
+    for source, target in authored:
+
+        sentences.append(
+            f"{source} authored {target}"
+        )
+
+
+    if sentences:
 
         summary = (
-            f"This community centers around "
-            f"{first[0]}, which "
-            f"{first[1]} "
-            f"{first[2]}."
-        )
-
-
-        # Add additional relationships
-        for source, relation, target in descriptions[1:]:
-
-            summary += (
-                f" {source} "
-                f"{relation} "
-                f"{target}."
+            "This community includes "
+            + ", ".join(
+                entity_names
             )
-
+            + ". "
+            + ". ".join(
+                sentences
+            )
+            + "."
+        )
 
     else:
 
-        if len(
-            entity_names
-        ) == 1:
-
-            summary = (
-                f"This community centers around "
-                f"{entity_names[0]}."
+        summary = (
+            "This community centers around "
+            + ", ".join(
+                entity_names
             )
-
-        else:
-
-            summary = (
-                "This community includes "
-                + ", ".join(
-                    entity_names
-                )
-                + "."
-            )
+            + "."
+        )
 
 
-    return CommunitySummaryResponse(
-        community_id=community_id,
-        summary=summary
-    )
+    return {
+        "community_id": community_id,
+        "summary": summary
+    }
 
 
 # ============================================================
@@ -1452,7 +1573,7 @@ def community_summary(
 # ============================================================
 
 @app.get("/")
-def health():
+def root():
 
     return {
         "status": "ok",
